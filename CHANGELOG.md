@@ -31,6 +31,7 @@ This release absorbs [GravityKit Potomatic 1.4.0](https://github.com/GravityKit/
 * The next run drops saved dry-run placeholders and leaked batch markup, then translates those strings again.
 * A plural entry with one failed form stays blank. A saved entry with an empty form is translated again in full.
 * A dictionary batch sends the dictionary first. The last message holds the strings.
+* A response with no `<t>` blocks is retried. The log states the finish reason and any refusal.
 * A language with one plural form, such as Japanese, checks that form against the plural source.
 * The JSON report records each language duration. `temperature` is `null` when the request omits it.
 * Dry-run cost lines no longer print `$$`.

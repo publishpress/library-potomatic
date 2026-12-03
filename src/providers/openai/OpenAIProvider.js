@@ -469,6 +469,17 @@ export class OpenAIProvider extends Provider {
 					throw truncationError;
 				}
 
+				// An answer with no <t> blocks gets retried instead of saved as empty translations.
+				const rawContent = response.choices[0].message.content || '';
+
+				if (!/<t[^>]*>[\s\S]*?<\/t>/.test(rawContent)) {
+					const emptyError = new Error(`No translation blocks in response (finish_reason: ${response.choices[0].finish_reason}, refusal: ${response.choices[0].message.refusal || 'none'}): ${rawContent.slice(0, 300)}`);
+
+					emptyError.usage = response.usage;
+
+					throw emptyError;
+				}
+
 				// Parse response.
 				const { translations, validationStats } = this._parseApiResponse(response.choices[0].message.content, batch, pluralCount, dictionaryCount);
 

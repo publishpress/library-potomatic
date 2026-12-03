@@ -359,8 +359,8 @@ describe('Cost and String Limits Integration Tests', () => {
 			const stats = await processor.processLanguage('fr');
 
 			expect(stats.translatedInRun).toBe(0);
-			// Accepting current behavior - may indicate a bug in the implementation
-			expect(mockClient.getCallCount()).toBe(2);
+			// Empty responses are retried now, so each batch costs an extra call
+			expect(mockClient.getCallCount()).toBe(4);
 		});
 	});
 });
