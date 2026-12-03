@@ -144,9 +144,12 @@ export class OpenAIProvider extends Provider {
 
 			const instruction = `IMPORTANT: When translating the following strings, you MUST use the exact dictionary translations shown above for any terms that appear in the dictionary. For example, ${exampleTerms}. Use these exact translations, not alternatives. Now translate the actual strings:`;
 
+			// Repeat the strings here: without them the model only sees the instruction and asks for the strings.
+			const stringsToTranslate = xmlPrompt.split('<!-- End Dictionary Examples -->\n\n').pop();
+
 			messages.push({
 				role: 'user',
-				content: instruction,
+				content: `${instruction}\n\n${stringsToTranslate}`,
 			});
 		}
 
@@ -456,6 +459,17 @@ export class OpenAIProvider extends Provider {
 					truncationError.usage = response.usage;
 
 					throw truncationError;
+				}
+
+				// An answer with no <t> blocks gets retried instead of saved as empty translations.
+				const rawContent = response.choices[0].message.content || '';
+
+				if (!/<t[^>]*>[\s\S]*?<\/t>/.test(rawContent)) {
+					const emptyError = new Error(`No translation blocks in response (finish_reason: ${response.choices[0].finish_reason}, refusal: ${response.choices[0].message.refusal || 'none'}): ${rawContent.slice(0, 300)}`);
+
+					emptyError.usage = response.usage;
+
+					throw emptyError;
 				}
 
 				// Parse response.
