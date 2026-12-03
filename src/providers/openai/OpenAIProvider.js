@@ -144,9 +144,12 @@ export class OpenAIProvider extends Provider {
 
 			const instruction = `IMPORTANT: When translating the following strings, you MUST use the exact dictionary translations shown above for any terms that appear in the dictionary. For example, ${exampleTerms}. Use these exact translations, not alternatives. Now translate the actual strings:`;
 
+			// Repeat the strings here: without them the model only sees the instruction and asks for the strings.
+			const stringsToTranslate = xmlPrompt.split('<!-- End Dictionary Examples -->\n\n').pop();
+
 			messages.push({
 				role: 'user',
-				content: instruction,
+				content: `${instruction}\n\n${stringsToTranslate}`,
 			});
 		}
 
