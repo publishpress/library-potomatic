@@ -14,6 +14,13 @@ GravityKit released [Potomatic 1.3.0](https://github.com/GravityKit/Potomatic/re
 
 PublishPress released **1.4.0** as the first version of this fork. The npm package name is `@publishpress/potomatic`.
 
+GravityKit later released its own [1.4.0](https://github.com/GravityKit/Potomatic/releases/tag/v1.4.0). That release is not this fork's 1.4.0. PublishPress absorbed it in **1.5.0**. No other GravityKit release exists after 1.3.0.
+
+| GravityKit release | PublishPress release |
+| --- | --- |
+| [1.3.0](https://github.com/GravityKit/Potomatic/releases/tag/v1.3.0) | Fork point. PublishPress 1.4.0 starts from this release. |
+| [1.4.0](https://github.com/GravityKit/Potomatic/releases/tag/v1.4.0) | Absorbed in PublishPress 1.5.0. |
+
 Install from npmjs.com (PublishPress org):
 
 ```bash
@@ -44,7 +51,7 @@ For improved results, consider refining your prompt, using a higher-tier model, 
 * [Quick Usage](#quick-usage)
 * [User Dictionaries](#user-dictionaries)
 * [Example Commands](#example-commands)
-  * [Dry‑run (no API calls)](#dryrun-no-api-calls)
+  * [Dry‑run (no API calls, no files written)](#dryrun-no-api-calls-no-files-written)
   * [Cost and string limits](#cost-and-string-limits)
   * [Advanced options](#advanced-options)
   * [WordPress plugin](#wordpress-plugin)
@@ -66,7 +73,7 @@ For improved results, consider refining your prompt, using a higher-tier model, 
 * **Incremental & resumable workflows** – Resume interrupted jobs, merge with existing `.po` files, or force a re‑translation.
 * **Custom dictionaries** – Supply term mappings for consistent brand and technical vocabulary.
 * **Plural‑forms support** – Automatic plural rules for languages that require different word forms based on quantity.
-* **Dry‑run mode** – Preview translations and cost without making API calls.
+* **Dry‑run mode** – Estimate cost and tokens without making API calls or writing `.po` files.
 * **Detailed progress tracking** – Real‑time stats with four verbosity levels.
 * **Flexible output** – Console or JSON, with optional raw API logs for debugging.
 * **Everything is a flag** – Every knob exposed via CLI flags *and* env vars.
@@ -194,7 +201,7 @@ Using this example, "Block Editor" and other terms will not be translated to tar
 
 ## Example Commands
 
-### Dry‑run (no API calls)
+### Dry‑run (no API calls, no files written)
 
 ```bash
 ./potomatic --dry-run -l fr_FR -p translations.pot
@@ -276,10 +283,10 @@ Potomatic translates through OpenAI. Set your key with `--api-key`, or in the en
 | Option                     | Short | Description                                                                           | Default         |
 | -------------------------- | ----- | ------------------------------------------------------------------------------------- | --------------- |
 | `--model <model>`          | `-m`  | AI model name (e.g., "gpt-5.4-mini")                                                 | `gpt-5.4-mini`  |
-| `--temperature <number>`   | -     | Creativity level (0.0-2.0); ignored by models that accept only their default          | `0.7`           |
+| `--temperature <number>`   | -     | Creativity level (0.0-2.0). The request omits temperature when the model rejects it, and when `--reasoning-effort` is not `none` | `0.7`           |
 | `--reasoning-effort <level>` | -   | `none`, `minimal`, `low`, `medium`, `high`, `xhigh`, or `max`. Omit to keep the model default. `none` sends temperature and skips reasoning headroom | unset |
 | `--max-tokens <number>`    | -     | Completion-token limit (1-32768); reasoning models get extra headroom automatically | Auto-calculated |
-| `--allow-unknown-model`    | -     | Accept a model that is not in the pricing catalogue, costed at the fallback rate    | `false`         |
+| `--allow-unknown-model`    | -     | Accept a model that is not in the pricing catalogue, costed at the highest listed rate | `false`         |
 | `--source-language <lang>` | `-s`  | Source language code (default: "en")                                                  | `en`            |
 
 ### File Output Settings
@@ -314,7 +321,7 @@ Potomatic translates through OpenAI. Set your key with `--api-key`, or in the en
 | ----------------------- | ----- | -------------------------------------------------------------------------------------------------------------- | ------- |
 | `--batch-size <number>` | `-b`  | Number of strings per translation batch (1-100). Larger batches reduce cost but increase risk of API failures. | `20`    |
 | `--jobs <number>`       | `-j`  | Maximum number of languages to translate in parallel (1-10)                                                    | `2`     |
-| `--timeout <number>`    | -     | Timeout for API requests in seconds (10-300)                                                                   | `60`    |
+| `--timeout <number>`    | -     | Timeout for API requests in seconds (10-300)                                                                   | `180`   |
 
 ### Processing Limits
 
@@ -338,7 +345,7 @@ Potomatic translates through OpenAI. Set your key with `--api-key`, or in the en
 | Option                    | Short | Description                                                                                    | Default |
 | ------------------------- | ----- | ---------------------------------------------------------------------------------------------- | ------- |
 | `--verbose-level <level>` | `-v`  | Verbosity level: 0=errors, 1=normal, 2=verbose, 3=debug                                       | `1`     |
-| `--dry-run`               | -     | Simulate translation without making actual API calls                                           | `false` |
+| `--dry-run`               | -     | Simulate translation without API calls or writing `.po` files                                        | `false` |
 | `--save-debug-info`       | -     | Save detailed request/response logs to timestamped files in the `debug/` directory             | `false` |
 
 ### Testing & Simulation
@@ -445,7 +452,7 @@ You can override the default path using the `--po-header-template-path` CLI opti
 
 ### `config/openai-pricing.json`
 
-Contains pricing information for OpenAI models (as of July 2026) used for cost estimation. This file is automatically loaded and used to calculate translation costs.
+Contains pricing information for OpenAI models (as of November 28, 2026) used for cost estimation. This file is automatically loaded and used to calculate translation costs.
 
 ---
 
@@ -466,6 +473,6 @@ npm run ab-prompt-test # Prompt A/B tester
 
 ## Acknowledgments
 
-[GravityKit](https://github.com/GravityKit/Potomatic) built Potomatic through version 1.3.0. PublishPress forked that version and released 1.4.0.
+[GravityKit](https://github.com/GravityKit/Potomatic) built Potomatic through version 1.3.0. PublishPress forked that version and released 1.4.0. PublishPress 1.5.0 absorbs GravityKit 1.4.0.
 
 Hat tip to [ryanhex53](https://github.com/ryanhex53) for the original [gpt-po](https://github.com/ryanhex53/gpt-po) that inspired Potomatic.

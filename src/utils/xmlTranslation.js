@@ -18,26 +18,23 @@ import { createEmptyValidationStats } from './validationStats.js';
  * @param {number} pluralCount      - Number of plural forms for target language.
  * @param {Array}  dictionaryMatches - Optional dictionary examples to include.
  *
- * @return {Object} Object containing xmlPrompt, dictionaryCount, and metadata.
+ * @return {Object} Object containing xmlPrompt (dictionary and batch together), dictionaryPrompt (dictionary only, empty without one), batchPrompt (batch only), dictionaryCount and metadata.
  */
 export function buildXmlPrompt(batch, targetLang, pluralCount, dictionaryMatches = []) {
 	const languageName = getLanguageName(targetLang);
-	let prompt = `Translate to ${languageName}:\n\n`;
-	let startIndex = 1;
-
-	// Add dictionary examples first, if any.
-	if (dictionaryMatches.length > 0) {
-		prompt += '<!-- Dictionary Examples for Consistency -->\n';
-		dictionaryMatches.forEach((match, index) => {
-			const dictIndex = index + 1;
+	const header = `Translate to ${languageName}:\n\n`;
+	const dictionarySources = dictionaryMatches
+		.map((match, index) => {
 			const ph = extractPlaceholders(match.source);
 			const phAttr = ph ? `placeholders="${escapeXmlAttribute(ph)}"` : 'placeholders="none"';
 
-			prompt += `<source i="${dictIndex}" ${phAttr}>${escapeXmlAttribute(match.source)}</source>\n`;
-		});
-		prompt += '<!-- End Dictionary Examples -->\n\n';
-		startIndex = dictionaryMatches.length + 1;
-	}
+			return `<source i="${index + 1}" ${phAttr}>${escapeXmlAttribute(match.source)}</source>\n`;
+		})
+		.join('');
+
+	// Batch indices continue after the dictionary's, so a reply that repeats a dictionary entry is never read as a batch string.
+	const startIndex = dictionaryMatches.length + 1;
+	let prompt = '';
 
 	const hasPlurals = batch.some((entry) => entry.msgid_plural);
 
@@ -85,8 +82,12 @@ export function buildXmlPrompt(batch, targetLang, pluralCount, dictionaryMatches
 		prompt += `Format: <t i="N">translation</t>\n`;
 	}
 
+	const dictionaryBlock = dictionarySources ? `<!-- Dictionary Examples for Consistency -->\n${dictionarySources}<!-- End Dictionary Examples -->\n\n` : '';
+
 	return {
-		xmlPrompt: prompt,
+		xmlPrompt: header + dictionaryBlock + prompt,
+		dictionaryPrompt: dictionarySources ? `${header}${dictionarySources}\nRespond:\nFormat: <t i="N">translation</t>\n` : '',
+		batchPrompt: header + prompt,
 		dictionaryCount: dictionaryMatches.length,
 		metadata: {
 			hasDictionary: dictionaryMatches.length > 0,
@@ -94,6 +95,48 @@ export function buildXmlPrompt(batch, targetLang, pluralCount, dictionaryMatches
 			batchStartIndex: startIndex,
 		},
 	};
+}
+
+/**
+ * Builds the chat messages for a batch. With dictionary matches, the dictionary goes first as
+ * a finished exchange and the last user message holds the batch, so the model always ends on
+ * the strings it has to translate.
+ *
+ * @since 1.4.0
+ *
+ * @param {string} systemPrompt      - System prompt.
+ * @param {Array}  batch             - Array of translation entries.
+ * @param {string} targetLang        - Target language code.
+ * @param {number} pluralCount       - Number of plural forms for target language.
+ * @param {Array}  dictionaryMatches - Optional dictionary examples to include.
+ *
+ * @return {Object} Object containing messages, dictionaryCount and the buildXmlPrompt() result as promptResult.
+ */
+export function buildTranslationMessages(systemPrompt, batch, targetLang, pluralCount, dictionaryMatches = []) {
+	const promptResult = buildXmlPrompt(batch, targetLang, pluralCount, dictionaryMatches);
+	const messages = [{ role: 'system', content: systemPrompt }];
+
+	if (dictionaryMatches.length === 0) {
+		messages.push({ role: 'user', content: promptResult.batchPrompt });
+
+		return { messages, dictionaryCount: 0, promptResult };
+	}
+
+	const exampleTerms = dictionaryMatches
+		.slice(0, 2)
+		.map((match) => `"${match.source}" MUST be translated as "${match.target}"`)
+		.join(' and ');
+
+	messages.push(
+		{ role: 'user', content: promptResult.dictionaryPrompt },
+		{ role: 'assistant', content: buildDictionaryResponse(dictionaryMatches) },
+		{
+			role: 'user',
+			content: `IMPORTANT: When translating the following strings, you MUST use the exact dictionary translations shown above for any terms that appear in the dictionary. For example, ${exampleTerms}. Use these exact translations, not alternatives.\n\n${promptResult.batchPrompt}`,
+		}
+	);
+
+	return { messages, dictionaryCount: promptResult.dictionaryCount, promptResult };
 }
 
 /**
@@ -215,7 +258,8 @@ export function parseXmlResponse(xmlResponse, batch, pluralCount, logger, dictio
 	}
 
 	try {
-		const translationBlocks = xmlResponse.match(/<t[^>]*>[\s\S]*?<\/t>/g);
+		// The lookahead stops a wrapper such as `<translations>` from opening the first block.
+		const translationBlocks = xmlResponse.match(/<t(?=[\s>])[^>]*>[\s\S]*?<\/t>/g);
 
 		if (!translationBlocks) {
 			if (verbosityLevel >= 2) {
@@ -294,7 +338,7 @@ export function parseXmlResponse(xmlResponse, batch, pluralCount, logger, dictio
 					result[batchIndex].msgstr = [translation];
 				}
 			} else {
-				const contentMatch = block.match(/<t[^>]*>(.*?)<\/t>/s);
+				const contentMatch = block.match(/<t(?=[\s>])[^>]*>(.*?)<\/t>/s);
 
 				if (contentMatch) {
 					const translation = normalizeNbsp(decodeXmlEntities(contentMatch[1]), batch[batchIndex].msgid);
@@ -322,11 +366,35 @@ export function parseXmlResponse(xmlResponse, batch, pluralCount, logger, dictio
 			}
 		});
 
+		// Post-process: reject translations that still contain our batch markup. A malformed
+		// reply (e.g. a repeated `<t i="15">`) otherwise ships the tag to users.
+		for (let idx = 0; idx < result.length; idx++) {
+			const entry = batch[idx];
+			const leakedTags = result[idx].msgstr.flatMap((translation) => findLeakedMarkup(translation, entry));
+
+			if (leakedTags.length === 0) {
+				continue;
+			}
+
+			if (verbosityLevel >= 1) {
+				logger.warn(`Leftover batch markup in translation of "${entry.msgid.substring(0, 50)}..." — ` + `found ${leakedTags.join(' ')}. Blanking translation.`);
+			}
+
+			result[idx].msgstr = result[idx].msgstr.map(() => '');
+			validationStats.stringsWithLeakedMarkup++;
+			validationStats.blankedStrings.push({
+				msgid: entry.msgid.substring(0, 100),
+				reason: 'markup',
+				found: leakedTags.join(' '),
+			});
+		}
+
 		// Post-process: reject translations where placeholders don't match the source.
 		for (let idx = 0; idx < result.length; idx++) {
 			const entry = batch[idx];
 			const singularPh = extractPlaceholders(entry.msgid);
 			const pluralPh = entry.msgid_plural ? extractPlaceholders(entry.msgid_plural) : singularPh;
+			let hasBlankedForm = false;
 
 			for (let fi = 0; fi < result[idx].msgstr.length; fi++) {
 				const translation = result[idx].msgstr[fi];
@@ -338,7 +406,9 @@ export function parseXmlResponse(xmlResponse, batch, pluralCount, logger, dictio
 				// Form 0 validates against singular, forms 1+ against plural.
 				// For plural strings, form 0 (singular) may legitimately drop %d/%d
 				// when the language uses a word like "one" instead of the number.
-				const expectedPh = fi === 0 ? singularPh : pluralPh;
+				// A language with one plural form (Japanese, Chinese, Korean) uses form 0 for
+				// every count, so it validates against the plural.
+				const expectedPh = fi === 0 && pluralCount !== 1 ? singularPh : pluralPh;
 				const transPlaceholders = extractPlaceholders(translation);
 
 				let isValid = expectedPh === transPlaceholders;
@@ -412,14 +482,22 @@ export function parseXmlResponse(xmlResponse, batch, pluralCount, logger, dictio
 					}
 
 					result[idx].msgstr[fi] = '';
+					hasBlankedForm = true;
 					validationStats.stringsWithPluralIssues++;
 					validationStats.blankedStrings.push({
 						msgid: entry.msgid.substring(0, 100),
+						reason: 'placeholders',
 						form: fi,
 						expected: expectedPh || 'none',
 						got: transPlaceholders || 'none',
 					});
 				}
+			}
+
+			// WordPress shows a plural entry with one empty form in the wrong form for some counts,
+			// and never in English, so one bad form fails the whole entry.
+			if (hasBlankedForm) {
+				result[idx].msgstr = result[idx].msgstr.map(() => '');
 			}
 		}
 
@@ -452,6 +530,36 @@ function extractPlaceholders(text) {
 	const cleaned = text.replace(/%%/g, '\x00\x00');
 
 	return (cleaned.match(/%(?:\d+\$)?[-+0 '#]*(?:\*|\d+)?(?:\.(?:\*|\d+))?[bcdeEfFgGosuxX]/g) || []).sort().join(',');
+}
+
+/**
+ * Batch markup tags Potomatic uses in prompts and replies (`<t>`, `<fN>`, `<source>`,
+ * `<singular>`, `<plural>`), wrappers models add around them (`<target>`, `<translation>`,
+ * `<translations>`), and a `<t i="N"` opening tag that never closes. Case-insensitive. The
+ * lookahead keeps HTML such as `<table>` or `<footer>` out.
+ *
+ * @since 1.4.0
+ */
+const BATCH_MARKUP_REGEX = /<\/?(?:t|f\d+|source|singular|plural|target|translations?)(?=[\s>/"])[^>]*>|<t\s+i="?\d+"?/gi;
+
+/**
+ * Finds batch markup left in a translation that the source strings do not contain.
+ *
+ * @since 1.4.0
+ *
+ * @param {string} translation - Decoded translation text.
+ * @param {Object} entry       - Batch entry with msgid and optional msgid_plural.
+ *
+ * @return {Array<string>} Leftover tags, empty when the translation is clean.
+ */
+export function findLeakedMarkup(translation, entry) {
+	if (!translation) {
+		return [];
+	}
+
+	const sources = `${entry.msgid || ''}\n${entry.msgid_plural || ''}`;
+
+	return (translation.match(BATCH_MARKUP_REGEX) || []).filter((tag) => !sources.includes(tag));
 }
 
 /**

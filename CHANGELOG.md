@@ -2,6 +2,45 @@
 
 PublishPress forked [GravityKit Potomatic](https://github.com/GravityKit/Potomatic) at version 1.3.0. PublishPress released **1.4.0** as the first version of this fork. Versions 1.3.0 and earlier are GravityKit releases. The npm package name is `@publishpress/potomatic`.
 
+GravityKit [1.4.0](https://github.com/GravityKit/Potomatic/releases/tag/v1.4.0) is a different release from PublishPress 1.4.0. PublishPress absorbed that release in 1.5.0. No other GravityKit release exists after 1.3.0.
+
+| GravityKit release | PublishPress release |
+| --- | --- |
+| 1.3.0 | Fork point. PublishPress 1.4.0 starts from this release. |
+| 1.4.0 | Absorbed in PublishPress 1.5.0 on 2026-12-03. |
+
+## 1.5.0 — 2026-12-03
+
+This release absorbs [GravityKit Potomatic 1.4.0](https://github.com/GravityKit/Potomatic/releases/tag/v1.4.0).
+
+### Upgrade notes
+
+* These models fail at start: `gpt-4.1-nano`, `o3-mini`, `o4-mini`, `o3`, `gpt-5`, `gpt-5-mini`, and `gpt-5-nano`. `--allow-unknown-model` keeps one. The cost then uses the highest listed rate.
+* These models warn at start: `gpt-4.1` and `gpt-4.1-mini` (shutdown 2027-01-14), `gpt-5.1` and `gpt-5.4-nano` (shutdown 2027-04-01).
+* The default timeout is 180 seconds.
+* `--dry-run` writes no `.po` file.
+* One empty plural form blanks the whole entry. The next run translates that entry again. A saved partial translation in that entry is replaced.
+* A model missing from the price list uses the `gpt-6-astra` rate. `--max-cost` stops earlier.
+* `--reasoning-effort none` sends `temperature`. Any other value omits `temperature`. The JSON report uses the same rule.
+
+### Fixed
+
+* A reply that keeps batch markup, such as `<t i="15">`, stays blank. The run counts it as failed. The next run translates it again.
+* An outer wrapper such as `<translations>` no longer copies the `<t>` tag into the translation.
+* A dry run no longer writes `[DRY RUN]` placeholders into `.po` files.
+* The next run drops saved dry-run placeholders and leaked batch markup, then translates those strings again.
+* A plural entry with one failed form stays blank. A saved entry with an empty form is translated again in full.
+* A dictionary batch sends the dictionary first. The last message holds the strings.
+* A language with one plural form, such as Japanese, checks that form against the plural source.
+* The JSON report records each language duration. `temperature` is `null` when the request omits it.
+* Dry-run cost lines no longer print `$$`.
+
+### Changed
+
+* A dated model name such as `gpt-5.4-mini-2026-03-17` is accepted. The run prices it as the listed model.
+* The JSON validation counts add `strings_with_leaked_markup`.
+* The JSON report adds `reasoning_effort`.
+
 ## 1.4.6 — 2026-11-27
 
 ### Changed

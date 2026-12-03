@@ -67,7 +67,7 @@ const envSchema = z.object({
 	CONCURRENT_JOBS: z.coerce.number().int().min(1).max(10).default(2),
 	TEMPERATURE: z.coerce.number().min(0).max(2).default(0.7),
 	REASONING_EFFORT: z.preprocess((value) => (value === '' || value === undefined ? undefined : value), z.enum(REASONING_EFFORTS).optional()),
-	TIMEOUT: z.coerce.number().int().min(10).max(300).default(60),
+	TIMEOUT: z.coerce.number().int().min(10).max(300).default(180),
 	MAX_TOKENS: z.coerce.number().int().min(1).max(32768).optional(),
 
 	// Retry settings.
@@ -290,8 +290,8 @@ export function parseCliArguments() {
 		.addOption(new Option('--provider <provider>', 'AI provider.').default(DEFAULTS.PROVIDER).hideHelp())
 		.option('-k, --api-key <key>', 'OpenAI API key (overrides POTOMATIC_OPENAI_API_KEY, OPENAI_API_KEY and POTOMATIC_API_KEY env vars)')
 		.option('-m, --model <model>', 'AI model name (e.g., "gpt-5.4-mini")', DEFAULTS.MODEL)
-		.option('--allow-unknown-model', 'Accept a model that is not in the pricing catalogue, costed at the fallback rate', DEFAULTS.ALLOW_UNKNOWN_MODEL)
-		.option('--temperature <number>', 'Creativity level (0.0-2.0); lower = more deterministic, higher = more creative', (val) => Math.max(0, Math.min(2, parseFloat(val))), DEFAULTS.TEMPERATURE)
+		.option('--allow-unknown-model', 'Accept a model that is not in the pricing catalogue, costed at the highest listed rate', DEFAULTS.ALLOW_UNKNOWN_MODEL)
+		.option('--temperature <number>', 'Creativity level (0.0-2.0). The request omits temperature when the model rejects it, and when --reasoning-effort is not none', (val) => Math.max(0, Math.min(2, parseFloat(val))), DEFAULTS.TEMPERATURE)
 		.option(
 			'--reasoning-effort <level>',
 			`Reasoning effort (${REASONING_EFFORTS.join(', ')}). Omit to keep the model default. none sends temperature and skips reasoning headroom.`,
@@ -339,7 +339,7 @@ export function parseCliArguments() {
 				return isNaN(parsed) ? DEFAULTS.VERBOSE_LEVEL : Math.max(0, Math.min(3, parsed));
 			})
 		)
-		.option('--dry-run', 'Simulate translation without making actual API calls', DEFAULTS.DRY_RUN)
+		.option('--dry-run', 'Simulate translation without making API calls or writing .po files', DEFAULTS.DRY_RUN)
 		.option('--save-debug-info', 'Save detailed request/response logs to timestamped files in the `debug/` directory', DEFAULTS.SAVE_DEBUG_INFO)
 		.option('--test-retry-failure-rate <rate>', '[Testing] Simulate API failure rate (0.0-1.0) to test retry logic', (val) => Math.max(0, Math.min(1, parseFloat(val))), DEFAULTS.TEST_RETRY_FAILURE_RATE)
 		.option('--test-allow-complete-failure', '[Testing] Allow complete failure of a batch (disables final fallback)', DEFAULTS.TEST_ALLOW_COMPLETE_FAILURE);

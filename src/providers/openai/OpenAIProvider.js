@@ -1,7 +1,7 @@
 import OpenAI from 'openai';
 import { Provider } from '../base/Provider.js';
-import { DEFAULT_MODEL, FALLBACK_PRICING, KNOWN_MODELS, REASONING_EFFORTS, TRUNCATED_ERROR_CODE, buildRequestParams, getEncodingForModel, reasoningHeadroomTokens } from './modelCapabilities.js';
-import { buildXmlPrompt, parseXmlResponse, buildDictionaryResponse } from '../../utils/xmlTranslation.js';
+import { DEFAULT_MODEL, FALLBACK_PRICING, KNOWN_MODELS, REASONING_EFFORTS, TRUNCATED_ERROR_CODE, buildRequestParams, getCatalogModelName, getEncodingForModel, reasoningHeadroomTokens } from './modelCapabilities.js';
+import { buildTranslationMessages, parseXmlResponse } from '../../utils/xmlTranslation.js';
 import { loadDictionary, findDictionaryMatches } from '../../utils/dictionaryUtils.js';
 
 /**
@@ -50,8 +50,41 @@ export class OpenAIProvider extends Provider {
 		}
 
 		await this._loadProviderPricing('openai');
+		this._warnAboutModel(this.config.model);
 
 		this.logger.debug(`OpenAI provider initialized with model: ${this.config.model}`);
+	}
+
+	/**
+	 * Warns when the configured model is scheduled for shutdown or missing from the price list.
+	 *
+	 * @since 1.4.0
+	 *
+	 * @param {string} model - Configured model.
+	 */
+	_warnAboutModel(model) {
+		const catalog = this.providerPricing?.models;
+
+		if (!model || !catalog) {
+			return;
+		}
+
+		const entry = catalog[getCatalogModelName(model, catalog)];
+
+		// Without --allow-unknown-model the run stops at validation with its own message.
+		if (!entry && !this.config.allowUnknownModel) {
+			return;
+		}
+
+		if (!entry) {
+			this.logger.warn(`${model} is not in Potomatic's price list, so costs and --max-cost use the highest listed rate as an upper estimate.`);
+
+			return;
+		}
+
+		if (entry.shutdown) {
+			this.logger.warn(`OpenAI shuts down ${model} on ${entry.shutdown}. Switch to ${entry.replacement} before then.`);
+		}
 	}
 
 	/**
@@ -72,7 +105,9 @@ export class OpenAIProvider extends Provider {
 
 		const supportedModels = this.getSupportedModels();
 
-		if (config.model && !supportedModels.includes(config.model) && !config.allowUnknownModel) {
+		const catalogModel = getCatalogModelName(config.model, this.providerPricing?.models);
+
+		if (config.model && !supportedModels.includes(catalogModel) && !config.allowUnknownModel) {
 			errors.push(`Unsupported model: ${config.model}. Supported: ${supportedModels.join(', ')}. Pass --allow-unknown-model to use it anyway.`);
 		}
 
@@ -124,37 +159,13 @@ export class OpenAIProvider extends Provider {
 			}
 		}
 
-		const promptResult = buildXmlPrompt(batch, targetLang, pluralCount, dictionaryMatches);
-		const xmlPrompt = promptResult.xmlPrompt;
-
-		const messages = [
-			{ role: 'system', content: systemPrompt },
-			{ role: 'user', content: xmlPrompt },
-		];
-
-		if (dictionaryMatches.length > 0) {
-			const dictionaryResponse = buildDictionaryResponse(dictionaryMatches);
-
-			messages.push({ role: 'assistant', content: dictionaryResponse });
-
-			const exampleTerms = dictionaryMatches
-				.slice(0, 2)
-				.map((match) => `"${match.source}" MUST be translated as "${match.target}"`)
-				.join(' and ');
-
-			const instruction = `IMPORTANT: When translating the following strings, you MUST use the exact dictionary translations shown above for any terms that appear in the dictionary. For example, ${exampleTerms}. Use these exact translations, not alternatives. Now translate the actual strings:`;
-
-			messages.push({
-				role: 'user',
-				content: instruction,
-			});
-		}
+		const { messages, dictionaryCount } = buildTranslationMessages(systemPrompt, batch, targetLang, pluralCount, dictionaryMatches);
 
 		if (isDryRun) {
-			return this._handleDryRun(messages, model, batch, pluralCount, promptResult.dictionaryCount);
+			return this._handleDryRun(messages, model, batch, pluralCount, dictionaryCount);
 		}
 
-		return await this._makeApiCallWithRetries(messages, model, batch, maxRetries, retryDelayMs, retryProgressCallback, debugConfig, pluralCount, promptResult.dictionaryCount);
+		return await this._makeApiCallWithRetries(messages, model, batch, maxRetries, retryDelayMs, retryProgressCallback, debugConfig, pluralCount, dictionaryCount);
 	}
 
 	/**
@@ -267,7 +278,7 @@ export class OpenAIProvider extends Provider {
 			return FALLBACK_PRICING.fallback;
 		}
 
-		return this.providerPricing.models[model] || this.providerPricing.fallback;
+		return this.providerPricing.models[getCatalogModelName(model, this.providerPricing.models)] || this.providerPricing.fallback;
 	}
 
 	/**

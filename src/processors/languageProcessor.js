@@ -6,7 +6,7 @@ import { createCostAccumulator } from '../utils/costTracker.js';
 import { buildSystemPrompt, getPromptTokenCount } from '../utils/promptLoader.js';
 import { formatCost, formatNumber, formatDuration } from '../utils/costCalculations.js';
 import { getFileNamingLocale, normalizeLanguageInput, getLanguageName } from '../utils/languageMapping.js';
-import { buildXmlPrompt, buildDictionaryResponse } from '../utils/xmlTranslation.js';
+import { buildXmlPrompt, buildTranslationMessages } from '../utils/xmlTranslation.js';
 import { loadDictionary, findDictionaryMatches } from '../utils/dictionaryUtils.js';
 import { createEmptyValidationStats, accumulateValidationStats, getTotalValidationIssues, formatValidationBreakdown } from '../utils/validationStats.js';
 
@@ -93,7 +93,7 @@ export class LanguageProcessor {
 			stats.skippedDueToLimits = Math.max(0, totalUntranslatedStrings - totalStringsToTranslate);
 
 			if (totalStringsToTranslate === 0) {
-				this.logger.info(`No strings to translate for ${language}. Saving existing/merged .po file.`);
+				this.logger.info(this.config.dryRun ? `No strings to translate for ${language}.` : `No strings to translate for ${language}. Saving existing/merged .po file.`);
 
 				await this._savePoFile(outputPoData, language, outputFile);
 
@@ -184,6 +184,12 @@ export class LanguageProcessor {
 		stats.method = 'source_copy';
 
 		const formattedCount = formatNumber(copiedCount);
+
+		if (this.config.dryRun) {
+			this.logger.info(`DRY RUN: Would copy ${formattedCount} strings from source language to ${outputFile}`);
+
+			return stats;
+		}
 
 		this.logger.success(`Copied ${formattedCount} strings from source language to ${language}.po`);
 
@@ -462,7 +468,10 @@ export class LanguageProcessor {
 					}
 				}
 
-				this._updatePoDataWithBatch(outputPoData, translatedBatchItems);
+				// Dry-run items hold "[DRY RUN] Would translate" placeholders that must never reach the output.
+				if (!this.config.dryRun) {
+					this._updatePoDataWithBatch(outputPoData, translatedBatchItems);
+				}
 
 				const { batchSuccessCount, batchFailedCount, errorSummary } = this._countBatchResults(translatedBatchItems);
 
@@ -482,7 +491,9 @@ export class LanguageProcessor {
 
 				await this._savePoFile(outputPoData, language, outputFile);
 
-				this.logger.info(`Batch ${batchNumber}/${batches.length} data saved to ${outputFile}.`);
+				if (!this.config.dryRun) {
+					this.logger.info(`Batch ${batchNumber}/${batches.length} data saved to ${outputFile}.`);
+				}
 			} catch (error) {
 				this.logger.error(`Critical error during translation of batch ${batchNumber}: ${error.message}`);
 				throw error;
@@ -505,10 +516,16 @@ export class LanguageProcessor {
 			const blanked = accumulatedValidationStats.blankedStrings || [];
 
 			if (blanked.length > 0) {
-				this.logger.warn(`Blanked ${blanked.length} translation(s) due to placeholder mismatch:`);
+				this.logger.warn(`Blanked ${blanked.length} translation(s) the model returned in a form that cannot be saved:`);
 
 				for (const b of blanked) {
-					this.logger.warn(`  "${b.msgid}" [form ${b.form}]: expected [${b.expected}], got [${b.got}]`);
+					if (b.reason === 'markup') {
+						this.logger.warn(`  "${b.msgid}": leftover batch markup ${b.found}`);
+
+						continue;
+					}
+
+					this.logger.warn(`  "${b.msgid}" [form ${b.form}]: placeholder mismatch, expected [${b.expected}], got [${b.got}]`);
 				}
 			}
 		}
@@ -644,23 +661,14 @@ export class LanguageProcessor {
 				dictionaryMatches = findDictionaryMatches(batch, dictionary);
 			}
 
-			// Build the actual XML prompt that would be sent.
-			const promptResult = buildXmlPrompt(batch, language, pluralCount, dictionaryMatches);
+			const { messages } = buildTranslationMessages(systemPrompt, batch, language, pluralCount, dictionaryMatches);
 
-			this.logger.info(`=== DRY RUN: SYSTEM MESSAGE ===`);
-			this.logger.info(systemPrompt);
-			this.logger.info(`=== END SYSTEM MESSAGE ===`);
-			this.logger.info(`=== DRY RUN: USER MESSAGE (XML) ===`);
-			this.logger.info(promptResult.xmlPrompt);
-			this.logger.info(`=== END USER MESSAGE ===`);
+			for (const message of messages) {
+				const label = message.role.toUpperCase();
 
-			// Show dictionary response if there are matches
-			if (dictionaryMatches.length > 0) {
-				const dictionaryResponse = buildDictionaryResponse(dictionaryMatches);
-
-				this.logger.info(`=== DRY RUN: DICTIONARY EXAMPLES ===`);
-				this.logger.info(dictionaryResponse);
-				this.logger.info(`=== END DICTIONARY EXAMPLES ===`);
+				this.logger.info(`=== DRY RUN: ${label} MESSAGE ===`);
+				this.logger.info(message.content);
+				this.logger.info(`=== END ${label} MESSAGE ===`);
 			}
 		}
 
@@ -668,7 +676,7 @@ export class LanguageProcessor {
 
 		const { estimatedCost, totalEstimatedTokens, inputTokens, estimatedOutputTokens } = costData;
 
-		this.logger.info(`[Batch ${batchNumber}] Estimated tokens: ${formatNumber(totalEstimatedTokens || 0)} (input: ${formatNumber(inputTokens || 0)}, estimated output: ${formatNumber(estimatedOutputTokens || 0)}), Estimated cost: $${formatCost(estimatedCost)}`);
+		this.logger.info(`[Batch ${batchNumber}] Estimated tokens: ${formatNumber(totalEstimatedTokens || 0)} (input: ${formatNumber(inputTokens || 0)}, estimated output: ${formatNumber(estimatedOutputTokens || 0)}), Estimated cost: ${formatCost(estimatedCost)}`);
 
 		const translatedBatchItems = batch.map((item) => ({
 			...item,
@@ -951,14 +959,14 @@ export class LanguageProcessor {
 			const msgstrText = typeof msgstr === 'string' ? msgstr : '';
 
 			// Handle dry run as successful.
-			if (item.dryRun || (msgstr && msgstrText !== '' && msgstrText.startsWith('[DRY RUN]'))) {
+			if (item.dryRun) {
 				batchSuccessCount++;
 
 				continue;
 			}
 
 			// Handle regular successful translations.
-			if (msgstr && msgstrText !== '' && !msgstrText.startsWith('[DRY RUN')) {
+			if (msgstrText !== '') {
 				batchSuccessCount++;
 
 				continue;
@@ -1038,7 +1046,7 @@ export class LanguageProcessor {
 
 	/**
 	 * Saves PO data to a .po file using the configured template and formatting.
-	 * Validates successful save operation and throws on failure.
+	 * Validates successful save operation and throws on failure. Writes nothing in a dry run.
 	 *
 	 * @private
 	 *
@@ -1053,6 +1061,12 @@ export class LanguageProcessor {
 	 * @throws {Error} If file save operation fails.
 	 */
 	async _savePoFile(outputPoData, language, outputFile) {
+		if (this.config.dryRun) {
+			this.logger.debug(`DRY RUN: Not writing ${outputFile}.`);
+
+			return;
+		}
+
 		const success = await compilePoFile(outputPoData, language, outputFile, this.logger, this.config.poHeaderTemplatePath);
 
 		if (!success) {
@@ -1402,7 +1416,7 @@ export class LanguageProcessor {
 		this.logger.info(`Total strings that would be translated: ${formatNumber(successfullyTranslatedCount || 0)}`);
 		this.logger.info(`Total batches that would be processed: ${batches.length}`);
 		this.logger.info(`Estimated total tokens: ${formatNumber(totalCostData.totalTokens)} (includes estimated output tokens)`);
-		this.logger.info(`Estimated total cost: $${formatCost(totalCostData.totalCost)} (input + estimated output cost)`);
+		this.logger.info(`Estimated total cost: ${formatCost(totalCostData.totalCost)} (input + estimated output cost)`);
 		this.logger.info(`Estimated time (rough): ${Math.ceil((batches.length * 10) / 60)} minutes`);
 		this.logger.info(`Output file would be saved to: ${outputFile}`);
 		this.logger.info(`📊 Note: Token counts and costs are estimates based on input analysis + 1.4x output multiplier`);

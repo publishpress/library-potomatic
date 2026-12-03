@@ -2,6 +2,7 @@ import fs from 'fs';
 import path from 'path';
 import gettextParser from 'gettext-parser';
 import { getPoHeaderLocale } from './languageMapping.js';
+import { findLeakedMarkup } from './xmlTranslation.js';
 
 /**
  * Mapping of language codes to their plural forms rules.
@@ -318,20 +319,7 @@ export function countUntranslatedStrings(poData) {
 
 			const msgstr = entry?.msgstr;
 
-			// Check if it needs translation (empty or dry run placeholder.).
-			let needsTranslation = !msgstr || msgstr.every((str) => !str);
-
-			// Also consider dry run placeholders as needing translation.
-			if (!needsTranslation && msgstr) {
-				needsTranslation = msgstr.every((str) => {
-					if (!str || str.trim() === '') {
-						return true; // Empty strings need translation.
-					}
-
-					// Dry run placeholders also need translation.
-					return str.startsWith('[DRY RUN]');
-				});
-			}
+			const needsTranslation = !msgstr || msgstr.every((str) => !str || str.trim() === '');
 
 			if (needsTranslation) {
 				count++;
@@ -340,6 +328,31 @@ export function countUntranslatedStrings(poData) {
 	}
 
 	return count;
+}
+
+/**
+ * Says why a saved msgstr is not a real translation: a "[DRY RUN] Would translate" placeholder
+ * that a 1.3.0 dry run wrote, or Potomatic batch markup that a malformed reply left behind.
+ *
+ * @since 1.4.0
+ *
+ * @param {Array<string>} msgstr - Saved msgstr forms.
+ * @param {Object}        entry  - Entry with msgid and optional msgid_plural.
+ *
+ * @return {string|null} Reason in plain words, or null when the translation can be kept.
+ */
+function getUnusableTranslationReason(msgstr, entry) {
+	if (msgstr.some((str) => str && str.startsWith('[DRY RUN] Would translate: "'))) {
+		return 'a dry-run placeholder';
+	}
+
+	const leakedTags = msgstr.flatMap((str) => findLeakedMarkup(str, entry));
+
+	if (leakedTags.length > 0) {
+		return `leftover batch markup (${leakedTags.join(' ')})`;
+	}
+
+	return null;
 }
 
 /**
@@ -376,19 +389,7 @@ export function countRealTranslations(poData) {
 				continue;
 			}
 
-			// Check if all msgstr entries are empty or dry run placeholders.
-			const hasRealTranslation = msgstr.some((str) => {
-				if (!str || str.trim() === '') {
-					return false;
-				}
-
-				// Check if it's a dry run placeholder.
-				if (str.startsWith('[DRY RUN]')) {
-					return false;
-				}
-
-				return true;
-			});
+			const hasRealTranslation = msgstr.some((str) => str && str.trim() !== '');
 
 			if (hasRealTranslation) {
 				count++;
@@ -415,6 +416,7 @@ export function countRealTranslations(poData) {
 export function mergePoData(basePotData, existingPoData, localLogger, targetLanguage = null) {
 	const outputPoData = JSON.parse(JSON.stringify(basePotData)); // Deep clone base. .pot data.
 	let mergedStringsCount = 0;
+	let partialPluralCount = 0;
 
 	// Get target language plural count for proper plural forms handling.
 	let targetPluralCount = 2; // Default fallback.
@@ -470,6 +472,14 @@ export function mergePoData(basePotData, existingPoData, localLogger, targetLang
 				continue;
 			}
 
+			const unusableReason = getUnusableTranslationReason(existingEntry.msgstr, potEntry);
+
+			if (unusableReason) {
+				localLogger?.warn?.(`Not keeping the saved translation of "${msgid.substring(0, 50)}": it holds ${unusableReason}. It will be translated again.`);
+
+				continue;
+			}
+
 			// Handle plural forms correctly.
 			if (potEntry.msgid_plural) {
 				// This is a plural entry - ensure we maintain the correct number of forms.
@@ -483,10 +493,17 @@ export function mergePoData(basePotData, existingPoData, localLogger, targetLang
 					}
 				}
 
-				// Only merge if we have at least one valid translation.
-				const hasValidTranslation = newMsgstr.some((str) => str && str.trim() !== '');
+				const filledCount = newMsgstr.filter((str) => str && str.trim() !== '').length;
 
-				if (hasValidTranslation) {
+				// WordPress shows a partly empty plural entry in the wrong form, never in English,
+				// so it is translated again in full.
+				if (filledCount > 0 && filledCount < targetPluralCount) {
+					partialPluralCount++;
+
+					if (localLogger && typeof localLogger.debug === 'function') {
+						localLogger.debug(`Not keeping plural entry "${msgid}": ${filledCount} of ${targetPluralCount} forms are filled.`);
+					}
+				} else if (filledCount > 0) {
 					potEntry.msgstr = newMsgstr;
 					mergedStringsCount++;
 
@@ -510,6 +527,10 @@ export function mergePoData(basePotData, existingPoData, localLogger, targetLang
 				}
 			}
 		}
+	}
+
+	if (partialPluralCount > 0 && localLogger && typeof localLogger.warn === 'function') {
+		localLogger.warn(`Not keeping ${partialPluralCount} saved plural translation(s) with empty forms. They will be translated again in full.`);
 	}
 
 	if (localLogger && typeof localLogger.debug === 'function') {
